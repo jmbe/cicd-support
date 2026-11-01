@@ -56,6 +56,7 @@ const ignoredDirectories = [
   "node",
   "node_modules",
   "target",
+  ".claude",
 ];
 
 async function traverse(currentPath: string, exitCode: number = 0): Promise<number> {
