@@ -1,8 +1,11 @@
-#! /usr/bin/env -S deno run --allow-read --allow-run
+#!/usr/bin/env node
 
-import os from "https://deno.land/x/dos@v0.11.0/mod.ts";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 
-if (!Deno.args[1]) {
+const commandArgs = process.argv.slice(2);
+
+if (!commandArgs[1]) {
   console.log("Usage: exec-for-package-matches.ts package command-to-execute...");
   console.log();
   console.log("Examples:");
@@ -25,15 +28,15 @@ if (!Deno.args[1]) {
 
   console.log();
 
-  Deno.exit(1);
+  process.exit(1);
 }
 
-const matchPackage = Deno.args[0];
-const exec = [...Deno.args];
+const matchPackage = commandArgs[0];
+const exec = [...commandArgs];
 exec.shift();
 
 function createCommand() {
-  if (os.platform() === "windows") {
+  if (process.platform === "win32") {
     return ["cmd", "/c", ...exec];
   }
 
@@ -48,33 +51,36 @@ const ignoredDirectories = [
   "target",
 ];
 
-async function traverse(currentPath: string) {
+function traverse(currentPath: string) {
 
-  for await (const dirEntry of Deno.readDir(currentPath)) {
+  for (const dirEntry of readdirSync(currentPath, { withFileTypes: true })) {
     const entryPath = `${currentPath}/${dirEntry.name}`;
 
     // console.log(`Traversing ${entryPath}...`);
 
-    if (dirEntry.isDirectory) {
+    if (dirEntry.isDirectory()) {
       if (!ignoredDirectories.includes(dirEntry.name)) {
-        await traverse(entryPath);
+        traverse(entryPath);
       }
     } else if ("package.json" === dirEntry.name) {
-      const text = await Deno.readTextFile(entryPath);
+      const text = readFileSync(entryPath, "utf8");
 
       if (text.includes(matchPackage)) {
-        console.log(`Found matching package.json at ${Deno.cwd()}/${entryPath}`);
+        console.log(`Found matching package.json at ${process.cwd()}/${entryPath}`);
 
-        const process = Deno.run({
-          cmd: createCommand(),
+        const [command, ...args] = createCommand();
+        const { error } = spawnSync(command, args, {
           cwd: currentPath,
+          stdio: "inherit",
         });
+        if (error) {
+          throw error;
+        }
 
-        await process.status();
         console.log();
       }
     }
   }
 }
 
-await traverse(".");
+traverse(".");
