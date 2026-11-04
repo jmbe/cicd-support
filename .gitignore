@@ -4,3 +4,6 @@
 .idea/vcs.xml
 .idea/git_toolbox_prj.xml
 *.iml
+
+# https://github.com/othmanadi/planning-with-files#what-happens-to-the-plan-files-after-a-task-is-complete
+.planning
