@@ -74,12 +74,13 @@ async function traverse(currentPath: string, exitCode: number = 0): Promise<numb
     } else if (["yarn.lock", "pnpm-lock.yaml"].includes(dirEntry.name)) {
       console.log(`Found ${dirEntry.name} at ${Deno.cwd()}/${entryPath}`);
 
-      const process = Deno.run({
-        cmd: createCommand(lockFileToPackageManager(dirEntry.name)),
+      const [command, ...args] = createCommand(lockFileToPackageManager(dirEntry.name));
+      const process = new Deno.Command(command, {
+        args,
         cwd: currentPath,
-      });
+      }).spawn();
 
-      const status = await process.status();
+      const status = await process.status;
       exitCode ||= status.code;
     }
   }
