@@ -1,4 +1,7 @@
-#! /usr/bin/env -S npx --yes deno run --allow-read --allow-write
+#!/usr/bin/env bun
+
+// Requires Bun on the PATH. The Renovate full image (ghcr.io/renovatebot/renovate:full) is assumed to contain
+// Bun, while developers are expected to install it themselves (https://bun.com/docs/installation).
 
 // Pipeline:
 // Read overrides from pnpm-workspace.yaml
@@ -11,8 +14,9 @@
 //
 // Note: YAML is re-serialized; comments/formatting may change.
 
-import * as semver from "jsr:@std/semver@1.0.0";
-import {parse as parseYaml, stringify as stringifyYaml} from "jsr:@std/yaml@1.0.9";
+// Bun installs the package on the fly, since there is no node_modules. Bun.YAML.stringify cannot quote with ' like
+// pnpm does.
+import {stringify as stringifyYaml} from "yaml@2.9.1";
 
 // Packages in this list are allowed to remain at its old version and should therefore NOT be overridden.
 // These packages will be removed from the pnpm overrides list, which is necessary since pnpm audit --fix will insist
@@ -107,8 +111,8 @@ function addBlankLinesBetweenTopLevelKeys(yamlText: string): string {
 }
 
 async function parseDocument(filePath: string): Promise<Record<string, unknown>> {
-  const input = await Deno.readTextFile(filePath);
-  const doc = parseYaml(input) as Record<string, unknown>;
+  const input = await Bun.file(filePath).text();
+  const doc = Bun.YAML.parse(input) as Record<string, unknown>;
   return doc;
 }
 
@@ -161,10 +165,7 @@ function compareOverrideEntries(a: OverrideEntry, b: OverrideEntry) {
   }
 
   try {
-    const semverA = semver.parse(a.version);
-    const semverB = semver.parse(b.version);
-
-    return semver.compare(semverA, semverB);
+    return Bun.semver.order(a.version, b.version);
   } catch (e) {
     console.error("Failed to compare versions:", JSON.stringify(a.version), JSON.stringify(b.version));
     throw e;
@@ -195,7 +196,7 @@ function deduplicatePackageNames(entries: OverrideEntry[]): Record<string, strin
   return canonical;
 }
 
-const filePath = Deno.args[0] ?? "pnpm-workspace.yaml";
+const filePath = process.argv[2] ?? "pnpm-workspace.yaml";
 const yamlDocument = await parseDocument(filePath);
 const currentOverrides = parseOverrides(yamlDocument);
 const normalized = normalizeOverrides(currentOverrides, ignoredPackages);
@@ -205,9 +206,10 @@ yamlDocument["overrides"] = deduplicatedOverridesEntries;
 
 // Convert to yaml
 const yamlOut = stringifyYaml(yamlDocument, {
-  lineWidth: -1,
+  lineWidth: 0,
+  singleQuote: true,
 });
 
 // Final formatting: add a blank line between each top-level key
 const formattedYaml = addBlankLinesBetweenTopLevelKeys(yamlOut);
-await Deno.writeTextFile(filePath, formattedYaml);
+await Bun.write(filePath, formattedYaml);
