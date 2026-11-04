@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { basename, dirname } from "node:path";
 
 /* Support passing extra arguments, typically additional ignores per project, repeating
  --ignore to ignore different vulnerabilities */
@@ -51,45 +51,54 @@ function lockFileToPackageManager(lockFile: string) {
   }
 }
 
-const ignoredDirectories = [
-  ".git",
-  "cache",
-  "node",
-  "node_modules",
-  "target",
-  ".claude",
+// Search for lock files not ignored by git, whether tracked or untracked. Only searches below
+// the current directory: to search the whole repository, add the top magic word to the
+// pathspecs, i.e. ':(top,glob)**/yarn.lock'. Submodules are not searched: run the script
+// within each submodule to audit it.
+const lockFilePathspecs = [
+  ":(glob)**/yarn.lock",
+  ":(glob)**/pnpm-lock.yaml",
 ];
 
-function traverse(currentPath: string, exitCode: number = 0): number {
-
-  for (const dirEntry of readdirSync(currentPath, { withFileTypes: true })) {
-    const entryPath = `${currentPath}/${dirEntry.name}`;
-
-    // console.log(`Traversing ${entryPath}...`);
-
-    if (dirEntry.isDirectory()) {
-      if (!ignoredDirectories.includes(dirEntry.name)) {
-        const code = traverse(entryPath, exitCode);
-        exitCode ||= code;
-      }
-    } else if (["yarn.lock", "pnpm-lock.yaml"].includes(dirEntry.name)) {
-      console.log(`Found ${dirEntry.name} at ${process.cwd()}/${entryPath}`);
-
-      const [command, ...args] = createCommand(lockFileToPackageManager(dirEntry.name));
-      const { status, error } = spawnSync(command, args, {
-        cwd: currentPath,
-        stdio: "inherit",
-      });
-      if (error) {
-        throw error;
-      }
-
-      exitCode ||= status ?? 1;
-    }
+function git(...args: string[]) {
+  const { status, stdout, error } = spawnSync("git", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  if (error) {
+    throw error;
+  }
+  if (status !== 0) {
+    console.error(`Must be run within a git repository: git ${args.join(" ")} failed`);
+    process.exit(1);
   }
 
-  return exitCode;
+  return stdout;
 }
 
-const exitCode = traverse(".");
+function findLockFiles() {
+  git("rev-parse", "--is-inside-work-tree");
+
+  return git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...lockFilePathspecs)
+    .split("\0")
+    .filter(path => path !== "");
+}
+
+let exitCode = 0;
+
+for (const lockFile of findLockFiles()) {
+  console.log(`Found ${basename(lockFile)} at ${process.cwd()}/${lockFile}`);
+
+  const [command, ...args] = createCommand(lockFileToPackageManager(basename(lockFile)));
+  const { status, error } = spawnSync(command, args, {
+    cwd: dirname(lockFile),
+    stdio: "inherit",
+  });
+  if (error) {
+    throw error;
+  }
+
+  exitCode ||= status ?? 1;
+}
+
 process.exit(exitCode);
