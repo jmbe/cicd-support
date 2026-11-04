@@ -3,4 +3,4 @@
 rem Trailing slash will not be removed
 SET scriptdir=%~dp0
 
-deno run --allow-read --allow-run %scriptdir%audit-npm-packages.ts
+node %scriptdir%audit-npm-packages.ts

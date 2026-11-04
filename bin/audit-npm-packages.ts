@@ -1,10 +1,11 @@
-#! /usr/bin/env -S npx --yes deno@latest run --allow-read --allow-run
+#!/usr/bin/env node
 
-import os from "https://deno.land/x/dos@v0.11.0/mod.ts";
+import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
 
 /* Support passing extra arguments, typically additional ignores per project, repeating
  --ignore to ignore different vulnerabilities */
-const extraArgs = [...Deno.args];
+const extraArgs = process.argv.slice(2);
 
 function createLinuxCommand(packageManager: string) {
 
@@ -31,7 +32,7 @@ function createLinuxCommand(packageManager: string) {
 
 function createCommand(packageManager: string) {
   const command = createLinuxCommand(packageManager);
-  if (os.platform() === "windows") {
+  if (process.platform === "win32") {
     return ["cmd", "/c", ...command, ...extraArgs];
   }
 
@@ -59,34 +60,36 @@ const ignoredDirectories = [
   ".claude",
 ];
 
-async function traverse(currentPath: string, exitCode: number = 0): Promise<number> {
+function traverse(currentPath: string, exitCode: number = 0): number {
 
-  for await (const dirEntry of Deno.readDir(currentPath)) {
+  for (const dirEntry of readdirSync(currentPath, { withFileTypes: true })) {
     const entryPath = `${currentPath}/${dirEntry.name}`;
 
     // console.log(`Traversing ${entryPath}...`);
 
-    if (dirEntry.isDirectory) {
+    if (dirEntry.isDirectory()) {
       if (!ignoredDirectories.includes(dirEntry.name)) {
-        const code = await traverse(entryPath, exitCode);
+        const code = traverse(entryPath, exitCode);
         exitCode ||= code;
       }
     } else if (["yarn.lock", "pnpm-lock.yaml"].includes(dirEntry.name)) {
-      console.log(`Found ${dirEntry.name} at ${Deno.cwd()}/${entryPath}`);
+      console.log(`Found ${dirEntry.name} at ${process.cwd()}/${entryPath}`);
 
       const [command, ...args] = createCommand(lockFileToPackageManager(dirEntry.name));
-      const process = new Deno.Command(command, {
-        args,
+      const { status, error } = spawnSync(command, args, {
         cwd: currentPath,
-      }).spawn();
+        stdio: "inherit",
+      });
+      if (error) {
+        throw error;
+      }
 
-      const status = await process.status;
-      exitCode ||= status.code;
+      exitCode ||= status ?? 1;
     }
   }
 
   return exitCode;
 }
 
-const exitCode = await traverse(".");
-Deno.exit(exitCode);
+const exitCode = traverse(".");
+process.exit(exitCode);
