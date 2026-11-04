@@ -2,20 +2,22 @@
 
 function replace_version() {
 
-    previous=develop-$(date --date='-1 month' +%y.%m)
-    next=develop-$(date +%y.%m)
+    next=$(date +%y.%m)
 
     if [ -z "$1" ]; then
         echo "Must provide path"
         return 1
     fi
 
+    # Image repositories are <ref slug>-<version>/<image name>, so replace the version before the last slash, only
+    # on repository lines, whatever the branch. Requiring a dot in the version keeps e.g. team-2/<image name> intact.
+    line='^[[:space:]]*repository:'
+    version='-[0-9]+(\.[0-9]+)+/([^/]*)$'
 
-
-    grep "$previous" $1 -Rl | while IFS= read -r f
+    grep "$line.*$version" "$1" --recursive --extended-regexp --files-with-matches | while IFS= read -r f
     do
     echo "Replacing version in $f..."
-    sed --in-place s/"$previous"/"$next"/ "$f"
+    sed --in-place --regexp-extended "/$line/s#$version#-$next/\2#" "$f"
     done
 
 }
