@@ -1,9 +1,10 @@
-#! /usr/bin/env -S deno run --allow-read --allow-run
+#!/usr/bin/env node
 
-import os from "https://deno.land/x/dos@v0.11.0/mod.ts";
+import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
 
 function createCommand(packageManager: string) {
-  if (os.platform() === "windows") {
+  if (process.platform === "win32") {
     return ["cmd", "/c", packageManager, "install"];
   }
 
@@ -30,28 +31,31 @@ const ignoredDirectories = [
   "target",
 ];
 
-async function traverse(currentPath: string, exitCode: number = 0): Promise<number> {
+function traverse(currentPath: string, exitCode: number = 0): number {
 
-  for await (const dirEntry of Deno.readDir(currentPath)) {
+  for (const dirEntry of readdirSync(currentPath, { withFileTypes: true })) {
     const entryPath = `${currentPath}/${dirEntry.name}`;
 
     // console.log(`Traversing ${entryPath}...`);
 
-    if (dirEntry.isDirectory) {
+    if (dirEntry.isDirectory()) {
       if (!ignoredDirectories.includes(dirEntry.name)) {
-        const code = await traverse(entryPath, exitCode);
+        const code = traverse(entryPath, exitCode);
         exitCode ||= code;
       }
     } else if (["yarn.lock", "pnpm-lock.yaml"].includes(dirEntry.name)) {
-      console.log(`Found ${dirEntry.name} at ${Deno.cwd()}/${entryPath}`);
+      console.log(`Found ${dirEntry.name} at ${process.cwd()}/${entryPath}`);
 
-      const process = Deno.run({
-        cmd: createCommand(lockFileToPackageManager(dirEntry.name)),
+      const [command, ...args] = createCommand(lockFileToPackageManager(dirEntry.name));
+      const { status, error } = spawnSync(command, args, {
         cwd: currentPath,
+        stdio: "inherit",
       });
+      if (error) {
+        throw error;
+      }
 
-      const status: { success: boolean, code: number } = await process.status();
-      exitCode ||= status.code;
+      exitCode ||= status ?? 1;
       console.log();
     }
   }
@@ -59,5 +63,5 @@ async function traverse(currentPath: string, exitCode: number = 0): Promise<numb
   return exitCode;
 }
 
-const exitCode = await traverse(".");
-Deno.exit(exitCode);
+const exitCode = traverse(".");
+process.exit(exitCode);
