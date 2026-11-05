@@ -19,13 +19,12 @@
 // like pnpm does.
 import {stringify as stringifyYaml} from "yaml@2.9.1";
 
-// Packages in this list are allowed to remain at its old version and should therefore NOT be overridden.
+// Packages in this list are allowed to remain at its old version and should therefore NOT be overridden (for example
+// to handle the https://github.com/eslint/eslint/issues/20508#issuecomment-3929520507 case where ajv 6.x was not
+// upgraded for eslint).
 // These packages will be removed from the pnpm overrides list, which is necessary since pnpm audit --fix will insist
 // on adding them, even though they have been added to ignoreGhsas.
-const ignoredPackages = [
-  // ajv cannot be upgraded yet due to eslint requires 6.x https://github.com/eslint/eslint/issues/20508#issuecomment-3919981356
-  "ajv",
-];
+const ignoredPackages = [];
 
 type OverrideEntry = {
   packageName: string;
