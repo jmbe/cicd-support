@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --install=force
 
 // Requires Bun on the PATH. The Renovate full image (ghcr.io/renovatebot/renovate:full) is assumed to contain
 // Bun, while developers are expected to install it themselves (https://bun.com/docs/installation).
@@ -14,8 +14,9 @@
 //
 // Note: YAML is re-serialized; comments/formatting may change.
 
-// Bun installs the package on the fly, since there is no node_modules. Bun.YAML.stringify cannot quote with ' like
-// pnpm does.
+// Bun installs the package on the fly. --install=force in the shebang keeps it doing so when the script runs inside a
+// project that has node_modules, where Bun would otherwise disable auto-install. Bun.YAML.stringify cannot quote with '
+// like pnpm does.
 import {stringify as stringifyYaml} from "yaml@2.9.1";
 
 // Packages in this list are allowed to remain at its old version and should therefore NOT be overridden.
