@@ -5,10 +5,10 @@
 
 // Pipeline:
 // Read overrides from pnpm-workspace.yaml
-// Normalize every entry to: {package}@<{version}: '<constraint>'
-//    - where constraint is usually "^<version>", ">=<version>" or "<version>"
-// Sort normalized entries by package name and version
-// Deduplicate by package name keeping the highest version
+// Parse every entry into its package, the highest vulnerable version in its key and its target version
+// Deduplicate by package name into: {package}@<{highest vulnerable version}: '<highest target>'
+//    - where the target is usually "^<version>", ">=<version>" or "<version>"
+//    - so only versions known to be vulnerable are overridden, never every version below the target
 // Produce new pnpm-workspace.yaml
 // Final formatting: add a blank line between each top-level key
 //
@@ -26,16 +26,75 @@ import {stringify as stringifyYaml} from "yaml@2.9.1";
 // on adding them, even though they have been added to ignoreGhsas.
 const ignoredPackages = [];
 
+/**
+ * The upper bound of the versions an override applies to, such as "<1.2.3" or "<=1.2.3".
+ */
+type UpperBound = {
+  version: string;
+  inclusive: boolean;
+};
+
 type OverrideEntry = {
   packageName: string;
+  // The target version, without range operator
   version: string;
-  key: string;
   value: string;
+  // null when the override applies to every version of the package
+  upperBound: UpperBound | null;
 };
 
 function basePackageName(rawKey: string): string {
   const at = rawKey.lastIndexOf("@");
   return at > 0 ? rawKey.slice(0, at) : rawKey;
+}
+
+/**
+ * Orders upper bounds so that the bound covering the most versions is the highest. null covers every version.
+ */
+function compareUpperBounds(a: UpperBound | null, b: UpperBound | null): number {
+  if (a === null || b === null) {
+    return (a === null ? 1 : 0) - (b === null ? 1 : 0);
+  }
+  const order = Bun.semver.order(a.version, b.version);
+  if (order !== 0) {
+    return order;
+  }
+  return (a.inclusive ? 1 : 0) - (b.inclusive ? 1 : 0);
+}
+
+/**
+ * Finds the highest version selected by the version range in an override key, such as
+ * "pkg@>=3.3.0 <3.4.5" → <3.4.5. A lower bound is dropped, since an override up to the highest vulnerable version
+ * covers it too. Returns null when the key has no range, or a range without upper bound, which selects every version.
+ */
+function parseUpperBound(rawKey: string, packageName: string): UpperBound | null {
+  const selector = rawKey.slice(packageName.length + 1).trim();
+  if (selector === "") {
+    return null;
+  }
+
+  let highest: UpperBound | null = null;
+  for (const alternative of selector.split("||")) {
+    const bounds = [...alternative.matchAll(/<(=?)\s*v?([0-9A-Za-z.+-]+)/g)]
+      .map((match): UpperBound => ({version: match[2]!, inclusive: match[1] === "="}));
+    if (bounds.length === 0) {
+      return null;
+    }
+    for (const bound of bounds) {
+      if (highest === null || compareUpperBounds(bound, highest) > 0) {
+        highest = bound;
+      }
+    }
+  }
+  return highest;
+}
+
+function overrideKey(entry: OverrideEntry): string {
+  if (entry.upperBound === null) {
+    return entry.packageName;
+  }
+  const operator = entry.upperBound.inclusive ? "<=" : "<";
+  return `${entry.packageName}@${operator}${entry.upperBound.version}`;
 }
 
 /**
@@ -148,8 +207,8 @@ function normalizeOverrides(
     normalized.push({
       packageName: pkg,
       version: targetVersion,
-      key: `${pkg}@<${targetVersion}`,
       value: targetVersionExpression,
+      upperBound: parseUpperBound(String(rawKey), pkg),
     });
   }
 
@@ -173,14 +232,25 @@ function compareOverrideEntries(a: OverrideEntry, b: OverrideEntry) {
 }
 
 /**
- Deduplicate by package name keeping the highest version
+ Deduplicate by package name keeping the highest target version and the highest vulnerable version
  */
 function deduplicatePackageNames(entries: OverrideEntry[]): Record<string, string> {
   const sortedEntries = entries.toSorted(compareOverrideEntries);
 
   const lastWriteIsHighestVersion = new Map<string, OverrideEntry>();
   for (const entry of sortedEntries) {
-    lastWriteIsHighestVersion.set(entry.packageName, entry);
+    const previous = lastWriteIsHighestVersion.get(entry.packageName);
+    const upperBound = previous && compareUpperBounds(previous.upperBound, entry.upperBound) > 0
+      ? previous.upperBound
+      : entry.upperBound;
+    lastWriteIsHighestVersion.set(entry.packageName, {...entry, upperBound});
+  }
+
+  for (const entry of lastWriteIsHighestVersion.values()) {
+    if (entry.upperBound !== null && Bun.semver.order(entry.upperBound.version, entry.version) > 0) {
+      console.warn(`Warning: ${overrideKey(entry)} reaches above its target ${entry.value}, so versions in between `
+        + `are downgraded`);
+    }
   }
 
   // Emit sorted again by package name, for use in overrides list
@@ -191,7 +261,7 @@ function deduplicatePackageNames(entries: OverrideEntry[]): Record<string, strin
 
   const canonical: Record<string, string> = {};
   for (const e of finalEntries) {
-    canonical[e.key] = e.value;
+    canonical[overrideKey(e)] = e.value;
   }
   return canonical;
 }
