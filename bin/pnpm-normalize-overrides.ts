@@ -17,7 +17,7 @@
 // Bun installs the package on the fly. --install=force in the shebang keeps it doing so when the script runs inside a
 // project that has node_modules, where Bun would otherwise disable auto-install. Bun.YAML.stringify cannot quote with '
 // like pnpm does.
-import {stringify as stringifyYaml} from "yaml@2.9.1";
+import {isMap, isScalar, parseDocument as parseYamlDocument, Scalar, stringify as stringifyYaml} from "yaml@2.9.1";
 
 // Packages in this list are allowed to remain at its old version and should therefore NOT be overridden (for example
 // to handle the https://github.com/eslint/eslint/issues/20508#issuecomment-3929520507 case where ajv 6.x was not
@@ -39,6 +39,8 @@ type OverrideEntry = {
   // The target version, without range operator
   version: string;
   value: string;
+  // Whether the value was quoted, so that it is written back the same way
+  quoted: boolean;
   // null when the override applies to every version of the package
   upperBound: UpperBound | null;
 };
@@ -186,10 +188,30 @@ function parseOverrides(yamlDocument: Record<string, unknown>): Record<string, s
 }
 
 /**
+ * Finds the override keys whose values are quoted, such as '1.2.3' rather than 1.2.3. The plain parser loses this.
+ */
+async function parseQuotedOverrideKeys(filePath: string): Promise<Set<string>> {
+  const document = parseYamlDocument(await Bun.file(filePath).text());
+  const overrides = document.get("overrides", true);
+  const quotedKeys = new Set<string>();
+  if (!isMap(overrides)) {
+    return quotedKeys;
+  }
+  for (const item of overrides.items) {
+    if (isScalar(item.key) && isScalar(item.value)
+      && (item.value.type === Scalar.QUOTE_SINGLE || item.value.type === Scalar.QUOTE_DOUBLE)) {
+      quotedKeys.add(String(item.key.value));
+    }
+  }
+  return quotedKeys;
+}
+
+/**
  Normalize all entries (skipping whitelisted packages)
  */
 function normalizeOverrides(
   overrides: Record<string, string>,
+  quotedKeys: Set<string>,
   ignoredPackages: string[],
 ): OverrideEntry[] {
   const normalized: OverrideEntry[] = [];
@@ -208,6 +230,7 @@ function normalizeOverrides(
       packageName: pkg,
       version: targetVersion,
       value: targetVersionExpression,
+      quoted: quotedKeys.has(String(rawKey)),
       upperBound: parseUpperBound(String(rawKey), pkg),
     });
   }
@@ -234,7 +257,7 @@ function compareOverrideEntries(a: OverrideEntry, b: OverrideEntry) {
 /**
  Deduplicate by package name keeping the highest target version and the highest vulnerable version
  */
-function deduplicatePackageNames(entries: OverrideEntry[]): Record<string, string> {
+function deduplicatePackageNames(entries: OverrideEntry[]): Record<string, string | Scalar> {
   const sortedEntries = entries.toSorted(compareOverrideEntries);
 
   const lastWriteIsHighestVersion = new Map<string, OverrideEntry>();
@@ -259,9 +282,15 @@ function deduplicatePackageNames(entries: OverrideEntry[]): Record<string, strin
       a.packageName.localeCompare(b.packageName),
     );
 
-  const canonical: Record<string, string> = {};
+  const canonical: Record<string, string | Scalar> = {};
   for (const e of finalEntries) {
-    canonical[overrideKey(e)] = e.value;
+    if (e.quoted) {
+      const quotedValue = new Scalar(e.value);
+      quotedValue.type = Scalar.QUOTE_SINGLE;
+      canonical[overrideKey(e)] = quotedValue;
+    } else {
+      canonical[overrideKey(e)] = e.value;
+    }
   }
   return canonical;
 }
@@ -269,7 +298,8 @@ function deduplicatePackageNames(entries: OverrideEntry[]): Record<string, strin
 const filePath = process.argv[2] ?? "pnpm-workspace.yaml";
 const yamlDocument = await parseDocument(filePath);
 const currentOverrides = parseOverrides(yamlDocument);
-const normalized = normalizeOverrides(currentOverrides, ignoredPackages);
+const quotedKeys = await parseQuotedOverrideKeys(filePath);
+const normalized = normalizeOverrides(currentOverrides, quotedKeys, ignoredPackages);
 const deduplicatedOverridesEntries = deduplicatePackageNames(normalized);
 
 yamlDocument["overrides"] = deduplicatedOverridesEntries;
